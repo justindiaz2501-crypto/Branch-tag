@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Branch Tag</title>
+<style>
+  body{margin:0;overflow:hidden;font-family:sans-serif}
+  #hud{position:fixed;top:8px;left:8px;right:8px;color:#fff;background:#0008;padding:8px 12px;border-radius:8px}
+</style>
+<script type="importmap">
+{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="hud">VR: press Enter VR, then push off the ground with your hands. Right stick turns.<br>Screen: WASD to move, Space to jump, drag to look. Red means "it".</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fd0ff);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446633, 2.2));
+
+const rig = new THREE.Group();
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 200);
+camera.position.set(0, 1.6, 0);
+rig.add(camera);
+scene.add(rig);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- World ----------
+const solids = [];
+function box(x,y,z,w,h,d,color){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), new THREE.MeshLambertMaterial({color}));
+  m.position.set(x,y,z);
+  scene.add(m);
+  solids.push(new THREE.Box3().setFromObject(m));
+}
+box(0,-1,0, 30,2,30, 0x4c9a3b);                       // ground
+for (const s of [-1,1]) {                             // walls
+  box(s*15.5,3,0, 1,8,32, 0x7a5a3a);
+  box(0,3,s*15.5, 30,8,1, 0x7a5a3a);
+}
+for (const [x,z,h] of [[-6,-5,3],[5,-7,4],[8,4,2.5],[-8,7,3.5],[0,-10,5]]) {
+  box(x,h/2,z, 1,h,1, 0x6b4a2b);                      // trunks
+  box(x,h+0.2,z, 3,0.4,3, 0x2f7d32);                  // platforms
+}
+box(-2,0.4,-4, 2,0.8,2, 0x999999);
+box(3,0.6,3, 2,1.2,2, 0x999999);
+box(0,1,8, 6,2,0.6, 0x999999);
+
+// Pushes a sphere out of every solid. Returns true if it touched one.
+const closest = new THREE.Vector3(), diff = new THREE.Vector3();
+function pushOut(p, r, margin=0){
+  let hit = false;
+  for (const b of solids) {
+    b.clampPoint(p, closest);
+    diff.subVectors(p, closest);
+    const d = diff.length();
+    if (d > r + margin) continue;
+    hit = true;
+    if (d > 1e-6) {
+      if (d < r) p.copy(closest).addScaledVector(diff, r/d);
+    } else {                                          // centre is inside the box
+      let best = Infinity, axis = 'y', value = 0;
+      for (const a of ['x','y','z']) {
+        if (p[a]-b.min[a] < best) { best = p[a]-b.min[a]; axis = a; value = b.min[a]-r; }
+        if (b.max[a]-p[a] < best) { best = b.max[a]-p[a]; axis = a; value = b.max[a]+r; }
+      }
+      p[axis] = value;
+    }
+  }
+  return hit;
+}
+
+// ---------- Models ----------
+const lambert = color => new THREE.MeshLambertMaterial({color});
+function part(parent, geo, mat, x, y, z, sx=1, sy=1, sz=1){
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x,y,z);
+  m.scale.set(sx,sy,sz);
+  parent.add(m);
+  return m;
+}
+const ball = new THREE.SphereGeometry(1,16,12);
+const rod = new THREE.CapsuleGeometry(1,2,4,8);
+const skin = lambert(0xc99a72), dark = lambert(0x151515), leaf = lambert(0x3f9a3a), leafDark = lambert(0x276b2a);
+
+// ---------- Hands ----------
+const HAND_R = 0.09;
+const fur = lambert(0x3366cc);
+function makeHand(side){
+  const g = new THREE.Group();
+  part(g, ball, fur, 0,0,0.02, 0.075,0.045,0.085);            // palm
+  part(g, ball, skin, 0,-0.03,0.02, 0.055,0.02,0.065);        // pad
+  for (const x of [-0.045,0,0.045])
+    part(g, rod, fur, x,0,-0.085, 0.021,0.025,0.021).rotation.x = Math.PI/2;
+  const thumb = part(g, rod, fur, -side*0.08,0,-0.01, 0.022,0.022,0.022);
+  thumb.rotation.set(Math.PI/2, 0, side*0.7);
+  scene.add(g);
+  return g;
+}
+const hands = [0,1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  rig.add(grip);
+  return {grip, mesh:makeHand(i ? 1 : -1), anchor:null};
+});
+
+// ---------- Bots ----------
+function makeBot(x,z){
+  const g = new THREE.Group();
+  const mat = lambert(0xffcc33);
+  part(g, ball, mat, 0,-0.05,0, 0.27,0.3,0.22);                // chest
+  part(g, ball, skin, 0,-0.08,0.15, 0.17,0.2,0.1);             // belly
+  part(g, ball, mat, 0,0.32,0.03, 0.2,0.19,0.18);              // head
+  part(g, ball, skin, 0,0.29,0.17, 0.14,0.12,0.07);            // face
+  part(g, ball, mat, 0,0.39,0.17, 0.17,0.04,0.07);             // brow
+  for (const s of [-1,1]) {
+    part(g, ball, dark, s*0.055,0.33,0.235, 0.022,0.028,0.015);  // eye
+    part(g, ball, dark, s*0.025,0.27,0.238, 0.012,0.01,0.008);   // nostril
+    part(g, ball, mat, s*0.2,0.33,0, 0.05,0.07,0.04);            // ear
+    part(g, rod, mat, s*0.33,-0.1,0.04, 0.075,0.14,0.075).rotation.z = s*0.3; // arm
+    part(g, ball, skin, s*0.42,-0.38,0.06, 0.09,0.07,0.1);       // hand
+  }
+  part(g, ball, dark, 0,0.23,0.232, 0.06,0.008,0.01);          // mouth
+  part(g, ball, leaf, 0.04,0.52,0, 0.09,0.025,0.05).rotation.z = 0.5; // leaf tuft
+  g.position.set(x,0.5,z);
+  scene.add(g);
+  return {g, mat, vy:0};
+}
+// Tree and jungle models (decoration only, no collision)
+const clump = new THREE.IcosahedronGeometry(1,0);
+for (const [x,z,h] of [[-6,-5,3],[5,-7,4],[8,4,2.5],[-8,7,3.5],[0,-10,5]]) {
+  for (let i=0;i<8;i++) {
+    const a = i*Math.PI/4;
+    part(scene, clump, i%2 ? leaf : leafDark, x+Math.cos(a)*1.45, h, z+Math.sin(a)*1.45, 0.5,0.3,0.5);
+  }
+  for (let i=0;i<4;i++) {                                     // roots
+    const a = i*Math.PI/2;
+    part(scene, rod, lambert(0x5a3d22), x+Math.cos(a)*0.55, 0.15, z+Math.sin(a)*0.55, 0.13,0.2,0.13)
+      .rotation.set(Math.sin(a)*1.1, 0, -Math.cos(a)*1.1);
+  }
+}
+for (let i=-14;i<=14;i+=4) for (const [x,z] of [[i,-15.5],[i,15.5],[-15.5,i],[15.5,i]])
+  part(scene, clump, (i+14)%8 ? leaf : leafDark, x, 7.2, z, 2.4,1.6,2.4);
+
+const bots = [makeBot(-5,0), makeBot(6,-2), makeBot(0,-8)];
+let it = bots[2];          // a bot, or 'player'
+let cooldown = 3;          // seconds before a tag can happen
+
+function setIt(who){
+  it = who;
+  cooldown = 2;
+  for (const b of bots) b.mat.color.set(b === it ? 0xdd2222 : 0xffcc33);
+  fur.color.set(it === 'player' ? 0xdd2222 : 0x3366cc);
+}
+setIt(it);
+cooldown = 3;
+
+// ---------- Input ----------
+const keys = {};
+let yaw = 0, pitch = 0, turned = false;
+addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('pointermove', e => {
+  if (!e.buttons || renderer.xr.isPresenting) return;
+  yaw -= e.movementX*0.004;
+  pitch = THREE.MathUtils.clamp(pitch - e.movementY*0.004, -1.4, 1.4);
+});
+
+// ---------- Movement ----------
+const velocity = new THREE.Vector3();
+const head = new THREE.Vector3(), lower = new THREE.Vector3(), before = new THREE.Vector3();
+let grounded = false;
+
+function headWorld(out){
+  rig.updateMatrixWorld(true);
+  return camera.getWorldPosition(out);
+}
+
+function collideBody(){
+  headWorld(head);
+  // Two spheres: head, and a torso that rests on surfaces
+  for (const [drop, r] of [[0,0.18],[0.35,0.25]]) {
+    lower.copy(head); lower.y -= drop;
+    before.copy(lower);
+    pushOut(lower, r);
+    lower.sub(before);
+    if (lower.lengthSq() > 0) {
+      rig.position.add(lower);
+      head.add(lower);
+      const n = lower.normalize();
+      const into = velocity.dot(n);
+      if (into < 0) velocity.addScaledVector(n, -into);
+      if (n.y > 0.7) { grounded = true; velocity.x *= 0.85; velocity.z *= 0.85; }
+    }
+  }
+}
+
+function snapTurn(){
+  let x = 0;
+  for (const s of renderer.xr.getSession().inputSources)
+    if (s.handedness === 'right' && s.gamepad) x = s.gamepad.axes[2] || 0;
+  if (Math.abs(x) < 0.3) turned = false;
+  if (turned || Math.abs(x) < 0.7) return;
+  turned = true;
+  const angle = -Math.sign(x)*Math.PI/6;
+  headWorld(head);
+  const offset = rig.position.clone().sub(head).applyAxisAngle(THREE.Object3D.DEFAULT_UP, angle);
+  rig.position.copy(head).add(offset);
+  rig.rotation.y += angle;
+  for (const h of hands) h.anchor = null;
+}
+
+function moveVR(dt){
+  snapTurn();
+  rig.updateMatrixWorld(true);
+  const correction = new THREE.Vector3();
+  let touching = 0;
+  for (const h of hands) {
+    if (!h.grip.visible) { h.anchor = null; continue; }
+    const want = h.grip.getWorldPosition(new THREE.Vector3());
+    const solved = want.clone();
+    const hit = pushOut(solved, HAND_R, h.anchor ? 0.03 : 0);
+    if (hit) {
+      if (!h.anchor) h.anchor = solved.clone();       // hand plants here
+      correction.add(h.anchor).sub(want);             // move body instead of hand
+      touching++;
+    } else h.anchor = null;
+  }
+  if (touching) {
+    correction.divideScalar(touching).clampLength(0, 0.25);
+    rig.position.add(correction);
+    // Remember the push speed so letting go launches you
+    velocity.lerp(correction.divideScalar(dt).multiplyScalar(1.15), 0.35).clampLength(0, 8);
+  } else {
+    velocity.y -= 9.8*dt;
+    velocity.clampLength(0, 9);
+    rig.position.addScaledVector(velocity, dt);
+  }
+  grounded = false;
+  collideBody();
+  rig.updateMatrixWorld(true);
+  for (const h of hands) {
+    h.mesh.visible = h.grip.visible;
+    if (h.anchor) h.mesh.position.copy(h.anchor);
+    else h.grip.getWorldPosition(h.mesh.position);
+    h.grip.getWorldQuaternion(h.mesh.quaternion);
+  }
+}
+
+function moveFlat(dt){
+  camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  const f = (keys.KeyW?1:0) - (keys.KeyS?1:0);
+  const s = (keys.KeyD?1:0) - (keys.KeyA?1:0);
+  const move = new THREE.Vector3(s,0,-f).normalize().applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
+  velocity.x = move.x*4;
+  velocity.z = move.z*4;
+  if (keys.Space && grounded) velocity.y = 6;
+  velocity.y -= 9.8*dt;
+  rig.position.addScaledVector(velocity, dt);
+  grounded = false;
+  collideBody();
+  for (const h of hands) h.mesh.visible = false;
+}
+
+// ---------- Tag ----------
+function updateBots(dt){
+  cooldown -= dt;
+  headWorld(head);
+  for (const b of bots) {
+    const p = b.g.position;
+    const target = head;
+    let dir;
+    if (b === it) {                                   // chase nearest runner
+      let goal = target, best = p.distanceTo(target);
+      if (it !== 'player') for (const o of bots) {
+        const d = p.distanceTo(o.g.position);
+        if (o !== b && d < best) { best = d; goal = o.g.position; }
+      }
+      dir = goal.clone().sub(p);
+    } else {                                          // run from whoever is it
+      const threat = it === 'player' ? head : it.g.position;
+      dir = p.clone().sub(threat);
+      if (dir.length() > 8) dir.set(-p.z, 0, p.x);
+      dir.addScaledVector(p, -0.08);                  // stay out of corners
+    }
+    dir.y = 0;
+    dir.normalize();
+    const speed = (b === it && cooldown > 0) ? 0 : (b === it ? 2.6 : 2.3);
+    const wantX = p.x + dir.x*speed*dt, wantZ = p.z + dir.z*speed*dt;
+    b.vy -= 9.8*dt;
+    p.set(wantX, p.y + b.vy*dt, wantZ);
+    const fallY = p.y;
+    pushOut(p, 0.45);
+    if (p.y > fallY + 1e-4) b.vy = 0;                 // standing
+    if (Math.hypot(p.x-wantX, p.z-wantZ) > 0.005) b.vy = 3.5; // blocked: climb
+    b.g.rotation.y = Math.atan2(dir.x, dir.z);
+  }
+  if (cooldown > 0) return;
+  if (it === 'player') {
+    const reach = renderer.xr.isPresenting ? hands.filter(h => h.mesh.visible).map(h => h.mesh.position) : [head];
+    const caught = bots.find(b => reach.some(r => r.distanceTo(b.g.position) < (renderer.xr.isPresenting ? 0.55 : 1)));
+    if (caught) setIt(caught);
+  } else {
+    if (it.g.position.distanceTo(head) < 0.8) return setIt('player');
+    const caught = bots.find(b => b !== it && b.g.position.distanceTo(it.g.position) < 0.8);
+    if (caught) setIt(caught);
+  }
+}
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 1/45) || 1/72;
+  if (renderer.xr.isPresenting) moveVR(dt); else moveFlat(dt);
+  updateBots(dt);
+  renderer.render(scene, camera);
+});
+renderer.xr.addEventListener('sessionstart', () => { camera.rotation.set(0,0,0); velocity.set(0,0,0); });
+</script>
+</body>
+</html>
